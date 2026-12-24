@@ -53,20 +53,20 @@ class MxcPin:
 
 # Native BaseContainer only (1.1.0 removed the AppContainer + DACL tier, microsoft/mxc#1558).
 PRIMARY_PIN = MxcPin(
-    version = "1.1.0",
-    revision = "c66201839d63cae2239db5e92f1f1d6076cf5181",
-    archive_size = 40_567_504,
-    archive_sha256 = "22806bcc1ff61768c47c8463905129cd479a96bcfcd54c9acf93f316e4b82e19",
+    version = "1.3.0",
+    revision = "6ed7dd96129b1acce9abcf612a353e5ef93cf20c",
+    archive_size = 43_160_677,
+    archive_sha256 = "870330d01db201fc87e3c131e40854238ad06eff2e39e7c0a5c4bba63ebc9402",
     artifacts = {
         ("x86_64", "exec"): (
             "package/bin/x64/wxc-exec.exe",
-            12_700_520,
-            "6d466c6b0109bab4bcace6738e11f886d801ea977346db49707488fcbd3afc8a",
+            13_368_168,
+            "99d697f3a29b16432ed6e53b339302acb554cf7750526a9815416e4311bc1bb5",
         ),
         ("arm64", "exec"): (
             "package/bin/arm64/wxc-exec.exe",
-            7_278_392,
-            "afbffebc7ba0ef06c6cd24eff0a3792db3e25faca388e4aaca092745ea328fd6",
+            7_797_048,
+            "328cc9bc9513a4091b0c35c630f698dd021804693589179646d6fe8d5730c912",
         ),
     },
 )
@@ -361,7 +361,7 @@ def _windows_release() -> tuple[int, int, int] | None:
 
 
 def builtin_container_supported(release: tuple[int, int, int] | None) -> bool | None:
-    """Whether this Windows has the built-in container MXC 1.1.0 needs; None when it cannot tell."""
+    """Whether this Windows has the built-in container MXC 1.3.0 needs; None when it cannot tell."""
     if release is None:
         return None
     product_type, build, ubr = release
@@ -387,7 +387,7 @@ def _release_label(release: tuple[int, int, int] | None) -> str:
 
 
 def demoted_by_probe(release: tuple[int, int, int] | None = None) -> bool:
-    """The installer saw MXC 1.1.0 report no built-in container on this exact Windows release."""
+    """The installer saw MXC 1.3.0 report no built-in container on this exact Windows release."""
     label = _release_label(_windows_release() if release is None else release)
     try:
         recorded = json.loads(_demoted_marker_path().read_text(encoding = "utf-8"))
@@ -420,7 +420,7 @@ def forced_pin() -> MxcPin | None:
 
 
 def target_pin() -> MxcPin:
-    """The pin the installer puts on this PC: MXC 1.1.0 where Windows has the built-in container, else 1.0.1."""
+    """The pin the installer puts on this PC: MXC 1.3.0 where Windows has the built-in container, else 1.0.1."""
     forced = forced_pin()
     if forced is not None:
         return forced
@@ -761,7 +761,7 @@ def probe_host_prep_steps(
 ) -> tuple[str, ...] | None:
     """Host preparation `wxc-exec --probe` reports missing; None when it cannot tell."""
     if not selected_pin().has_host_prep:
-        return ()  # MXC 1.1.0 has no AppContainer + DACL tier, so nothing to prepare
+        return ()  # MXC 1.3.0 has no AppContainer + DACL tier, so nothing to prepare
     try:
         completed = _run_wxc_probe(package_root, env, replay_journal = replay_journal)
         warnings = json.loads(completed.stdout).get("warnings")

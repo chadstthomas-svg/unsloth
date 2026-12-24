@@ -444,7 +444,7 @@ def _windows_plan() -> SetupPlan:
     if unsupported is not None:
         return SetupPlan(platform = sys.platform, reason = _UNSUPPORTED_NOTES[unsupported])
     if not mxc_runtime.selected_pin().has_host_prep:
-        # MXC 1.1.0 runs only in Windows' built-in container: no fallback sandbox to allow or prepare.
+        # MXC 1.3.0 runs only in Windows' built-in container: no fallback sandbox to allow or prepare.
         step = tuple(windows_runtime_install_command())
         # windows-setup, which Chat and Settings already offer; a rerun re-probes 1.1.0 and may move to 1.0.1.
         return SetupPlan(

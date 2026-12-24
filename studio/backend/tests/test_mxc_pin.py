@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 
-"""The two MXC pins: 1.1.0 where Windows has the built-in container, 1.0.1 (AppContainer + DACL) elsewhere."""
+"""The two MXC pins: 1.3.0 where Windows has the built-in container, 1.0.1 (AppContainer + DACL) elsewhere."""
 
 from __future__ import annotations
 
@@ -171,7 +171,7 @@ def test_the_demotion_marker_is_keyed_on_the_windows_release(monkeypatch, tmp_pa
     assert not mxc_runtime.demoted_by_probe()
     mxc_runtime.record_probe_demotion("tier: None")
     assert mxc_runtime.demoted_by_probe()
-    # A Windows update re-opens the question: 1.1.0 is tried again.
+    # A Windows update re-opens the question: 1.3.0 is tried again.
     monkeypatch.setattr(mxc_runtime, "_windows_release", lambda: (1, 26150, 8))
     assert not mxc_runtime.demoted_by_probe()
     # A marker left by an older primary pin never demotes a newer one.
@@ -237,7 +237,7 @@ def test_host_preparation_is_never_asked_of_the_primary_pin(monkeypatch):
     [
         ('{"tier": "base-container", "warnings": []}', 0, "base-container"),
         ('{"tier": "appcontainer-dacl"}', 0, "appcontainer-dacl"),
-        ('{"warnings": []}', 0, None),  # 1.1.0 on Windows Server: exit 0, no tier
+        ('{"warnings": []}', 0, None),  # 1.3.0 on Windows Server: exit 0, no tier
         ('{"tier": ""}', 0, None),
     ],
 )

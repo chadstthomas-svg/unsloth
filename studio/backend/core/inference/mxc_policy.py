@@ -59,7 +59,7 @@ class MxcPolicyError(RuntimeError):
 
 
 def dacl_fallback_enabled() -> bool:
-    """Opt-in to the AppContainer tier (temporarily adds ACEs); always off on MXC 1.1.0, which has none."""
+    """Opt-in to the AppContainer tier (temporarily adds ACEs); always off on MXC 1.3.0, which has none."""
     if not mxc_runtime.selected_pin().has_host_prep:
         return False
     if DACL_FALLBACK_ENV in os.environ:
