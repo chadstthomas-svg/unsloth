@@ -10980,9 +10980,11 @@ _PEFT_MOE_CONVERSION_PATTERNS = {
 # the snapshot above.
 _PEFT_MOE_NAMED_NOT_FUSED = frozenset(
     (
+        "glm_moe_dsa",
         "granitemoehybrid",
         "granitemoeshared",
         "qwen3_5_moe_text",
+        "qwen4_moe_text",
         # Keyed by class name: Qwen3-Omni MoE thinkers alias a dense thinker that peft skips.
         "Qwen3OmniMoeThinkerForConditionalGeneration",
         "Qwen3OmniMoeThinkerModel",

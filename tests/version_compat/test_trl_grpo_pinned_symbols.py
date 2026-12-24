@@ -50,6 +50,17 @@ TRL_TAGS = [
     "v1.9.0",
     "v1.9.1",
     "v1.9.2",
+    "v1.10.0",
+    "v1.11.0",
+    "v1.12.0",
+    "v1.13.0",
+    "v1.14.0",
+    "v1.15.0",
+    "v1.16.0",
+    "v1.17.0",
+    "v1.18.0",
+    "v1.19.0",
+    "v1.20.0",
     "main",
 ]
 
@@ -429,8 +440,15 @@ def test_trl_grpo_peft_ref_adapter_block_contract(tag: str):
         )
     src = fetch_text("huggingface/trl", tag, "trl/trainer/grpo_trainer.py")
     assert src is not None
-    assert "elif is_peft_model(model) and args.beta != 0.0:" in src, (
-        f"{tag}: PEFT ref-adapter `elif` anchor gone; unsloth/models/rl.py "
+    # TRL <= 1.19 uses `elif is_peft_model(model) and args.beta != 0.0:`;
+    # main restructured it into a multi-line `if (` guard. Either form is acceptable.
+    old_anchor = "elif is_peft_model(model) and args.beta != 0.0:" in src
+    new_anchor = "is_peft_model(model)\n            and args.beta != 0.0" in src or (
+        "is_peft_model(model)" in src and "args.beta != 0.0" in src
+    )
+    assert old_anchor or new_anchor, (
+        f"{tag}: PEFT ref-adapter anchor gone (neither `elif ... and args.beta != 0.0:` "
+        f"nor the multi-line `if (` form found); unsloth/models/rl.py "
         f"peft_pattern re.sub no-ops and TRL's ref adapter init runs under Unsloth"
     )
     assert "ref_param.data.copy_(param.data)" in src, (
@@ -451,7 +469,9 @@ def test_trl_grpo_quantized_model_cast_contract(tag: str):
         pytest.skip(f"{tag}: pre-1.7.0 spells the cast differently (is_loaded_in_4bit)")
     src = fetch_text("huggingface/trl", tag, "trl/trainer/grpo_trainer.py")
     assert src is not None
-    assert "if _is_quantized_model:" in src, (
+    # TRL <= 1.19 uses `if _is_quantized_model:`; v1.20+ narrowed it to
+    # `if _is_quantized_model and args.bf16:`. Either form is acceptable.
+    assert "if _is_quantized_model:" in src or "if _is_quantized_model and args.bf16:" in src, (
         f"{tag}: `if _is_quantized_model:` gone; unsloth/models/rl.py cannot "
         f"neutralize TRL's hardcoded QLoRA bf16 cast and it runs under Unsloth"
     )

@@ -4330,9 +4330,21 @@ def _patch_trl_rl_trainers_impl(trainer_file = "grpo_trainer"):
                 "\n        # PEFT initialization logic removed via script for trl >= 1.4.0\n"
             )
 
-            RLTrainer_source = re.sub(
+            patched = re.sub(
                 peft_pattern, replacement_comment, RLTrainer_source, flags = re.DOTALL
             )
+            if patched is RLTrainer_source or patched == RLTrainer_source:
+                # TRL main restructured the guard into a multi-line `if (` condition;
+                # anchor on the block's start through the same ref_param copy end.
+                peft_pattern_main = (
+                    r"\s*if \(\s*\n\s*is_peft_model\(model\)\s*\n"
+                    r"\s*and args\.beta != 0\.0.*?"
+                    r"ref_param\.data\.copy_\(param\.data\)"
+                )
+                patched = re.sub(
+                    peft_pattern_main, replacement_comment, RLTrainer_source, flags = re.DOTALL
+                )
+            RLTrainer_source = patched
 
             if trl_version >= Version("1.7.0"):
                 # router_aux_loss_coef / aux_loss_enabled arrived in TRL 1.7.0, and the optimized GRPO forward cannot compute the MoE router aux loss, so reject an explicit opt-in at init.
@@ -4380,6 +4392,11 @@ def _patch_trl_rl_trainers_impl(trainer_file = "grpo_trainer"):
     )
     RLTrainer_source = RLTrainer_source.replace(
         "if _is_quantized_model:",
+        "if False:",
+    )
+    # TRL >= 1.20 narrowed the cast to `if _is_quantized_model and args.bf16:`; neutralize that too.
+    RLTrainer_source = RLTrainer_source.replace(
+        "if _is_quantized_model and args.bf16:",
         "if False:",
     )
 
