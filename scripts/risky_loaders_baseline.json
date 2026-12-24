@@ -795,6 +795,14 @@
       "reason": "Prefix-bounded to trl.trainer.<config module>; name comes from the installed TRL trainer classes."
     },
     {
+      "file": "unsloth/models/rl_replacements.py",
+      "rule": "dynamic-import",
+      "sink": "import_module",
+      "digest": "787e845bf0544a71",
+      "count": 1,
+      "reason": "Prefix-bounded to trl.trainer.{grpo_trainer,rloo_trainer} from a hardcoded dict; name is never user-controlled."
+    },
+    {
       "file": "unsloth/models/sentence_transformer.py",
       "rule": "dynamic-import",
       "sink": "import_from_string",
