@@ -174,7 +174,7 @@ def test_reparse_runtime_directory_is_rejected(runtime, tmp_path):
 
 
 def test_each_pin_names_its_own_microsoft_release():
-    for pin, tag in ((mxc_runtime.PRIMARY_PIN, "v1.1.0"), (mxc_runtime.LEGACY_PIN, "v1.0.1")):
+    for pin, tag in ((mxc_runtime.PRIMARY_PIN, "v1.3.0"), (mxc_runtime.LEGACY_PIN, "v1.0.1")):
         assert pin.tag == tag
         assert pin.url == (f"https://registry.npmjs.org/@microsoft/mxc-sdk/-/mxc-sdk-{tag[1:]}.tgz")
     # The identity differs per pin, so a probe verdict for one never answers for the other.
