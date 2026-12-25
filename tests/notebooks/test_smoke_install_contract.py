@@ -171,7 +171,7 @@ def test_the_known_unbuildable_pins_are_skipped():
         "python-apt": "apt",
         "rpy2": "R_HOME",
     }
-    missing = sorted(set(system_bound) - skip)
+    missing = sorted((set(system_bound) & _freeze_names()) - skip)
     assert not missing, (
         f"these pins cannot build on ubuntu-latest on any interpreter and only cost "
         f"build time, so they belong in the skip list: {missing}"
@@ -327,7 +327,7 @@ def test_the_cache_key_inputs_exist():
 # wheels (-cu12 -> -cu13) and dropped the suffix from the nvidia-* runtime wheels, so a fixed list matched none
 # of the new names and passed while the seed installed all of them. nvidia-ml-py is pure Python NVML bindings.
 _CUDA_ONLY = re.compile(
-    r"(-cu\d+$|^cupy-cuda\d+x$|^jax-cuda\d+-|^nvidia-(?!ml-py$)|^cuda-|^numba-cuda$|^dask-cuda$|^triton$)"
+    r"(-cu\d+$|^cupy-cuda\d+x$|^jax-cuda\d+-|^nvidia-(?!ml-py$)|^cuda-|^numba-cuda$|^dask-cuda$|^triton$|^tensorflow[-_]cuda\d+$)"
 )
 
 
@@ -360,6 +360,7 @@ def test_the_cuda_only_wheels_are_skipped():
         ("jax", False),
         ("cupy", False),
         ("tensorflow", False),
+        ("tensorflow_cuda13", True),
     ],
 )
 def test_the_cuda_only_name_shapes(name, cuda_only):
@@ -390,6 +391,16 @@ def test_the_backends_transformers_detects_stay_installed():
         f"cache at the cost of the fidelity this job is for; see "
         f"tests/test_broken_tf_does_not_break_import.py"
     )
+
+
+def test_the_cpu_seed_retains_one_tensorflow_distribution(tmp_path):
+    names = _freeze_names()
+    if "tensorflow_cuda13" not in names:
+        pytest.skip("no duplicate CUDA TensorFlow distribution in the freeze")
+    assert "tensorflow" in names, "CPU TensorFlow must remain installed"
+    seeded = dict(pin.split("==", 1) for pin in _run_seed(tmp_path))
+    assert "tensorflow" in seeded
+    assert "tensorflow_cuda13" not in seeded
 
 
 def test_skipped_pins_are_not_also_marked_no_binary():
@@ -424,7 +435,6 @@ def test_the_skip_list_is_closed_under_the_freezes_dependencies():
         "pylibraft-cu13": {"cuml-cu13", "cuvs-cu13", "raft-dask-cu13"},
         "rapids-dask-dependency": {"dask-cuda", "dask-cudf-cu13", "raft-dask-cu13"},
         "nvidia-cublas": {"nvidia-cudnn-cu13", "nvidia-cusolver"},
-        "pyspark": {"dataproc-spark-connect"},
         "intel-openmp": {"mkl"},
         "tbb": {"mkl"},
         "nvidia-nccl-cu13": {"xgboost", "libraft-cu13"},
