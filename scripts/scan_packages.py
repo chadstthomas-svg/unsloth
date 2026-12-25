@@ -28,6 +28,9 @@ Examples:
     # Scan with full transitive dependency tree
     python scan_packages.py --with-deps unsloth unsloth-zoo
 
+    # Additive exact audit-only snapshot (requires packaging; no runtime install)
+    python scan_packages.py --with-deps --audit-snapshot studio-pinned -r requirements.txt
+
     # Scan + auto-fix CRITICAL findings in requirements files
     python scan_packages.py --fix -r requirements.txt
     python scan_packages.py --fix --max-search 20 -r requirements.txt
@@ -1700,6 +1703,102 @@ def _check_blocked_pypi_versions(specs: list[str]) -> tuple[list[str], list[Find
     return safe, findings
 
 
+_AUDIT_SNAPSHOT_PATH = Path(__file__).with_name("scan_packages_audit_snapshots.json")
+
+
+def _audit_snapshot(
+    shard: str,
+    python_version: str,
+    path = None,
+) -> dict[str, dict[str, str]]:
+    """Load a checked-in, exact audit-only version and wheel digest for each locked package.
+
+    Runtime dependency declarations are not changed. Every shard gets its own explicit
+    snapshot because independent fallback resolution otherwise ignores sibling requirements.
+    """
+    from packaging.version import Version
+
+    with open(path or _AUDIT_SNAPSHOT_PATH, encoding = "utf-8") as fh:
+        document = json.load(fh)
+    if document.get("version") != 1:
+        raise ValueError("unsupported audit snapshot manifest version")
+    profile = document["shards"][shard]
+    versions = document["profiles"][profile][python_version]
+    if not versions:
+        raise ValueError(f"empty audit snapshot for {shard} / Python {python_version}")
+    locks = {}
+    for name, version in versions.items():
+        if not re.fullmatch(r"[a-z0-9]+(?:-[a-z0-9]+)*", name):
+            raise ValueError(f"invalid audit lock package name: {name!r}")
+        if not isinstance(version, str) or str(Version(version)) != version:
+            raise ValueError(f"audit snapshot version must be exact and normalized: {version!r}")
+        if version in BLOCKED_PYPI_VERSIONS.get(name, set()):
+            raise ValueError(f"audit snapshot selects a blocked release: {name}=={version}")
+        artifact = document["artifacts"][name][version]
+        if not re.fullmatch(r"[0-9a-f]{64}", artifact["wheel_sha256"]):
+            raise ValueError(f"invalid audit wheel digest for {name}=={version}")
+        locks[name] = {"version": version, "wheel_sha256": artifact["wheel_sha256"]}
+    return locks
+
+
+def _lock_audit_spec(spec: str, locks: dict[str, dict[str, str]], errors: list[str]) -> str | None:
+    """Constrain declared/follow-up roots without silently overriding a conflicting requirement."""
+    if _norm_pkg(_extract_pkg_name(spec)) not in locks:
+        return spec
+    from packaging.requirements import InvalidRequirement, Requirement
+
+    try:
+        requirement = Requirement(spec)
+    except InvalidRequirement as exc:
+        errors.append(f"invalid audited root requirement {spec!r}: {exc}")
+        return None
+    name = _norm_pkg(requirement.name)
+    version = locks[name]["version"]
+    if requirement.url or not requirement.specifier.contains(version, prereleases = True):
+        errors.append(f"audit snapshot conflict: {spec!r} excludes {name}=={version}")
+        return None
+    extras = "[" + ",".join(sorted(requirement.extras)) + "]" if requirement.extras else ""
+    return f"{name}{extras}=={version}" + (f"; {requirement.marker}" if requirement.marker else "")
+
+
+def _verify_audit_archives(results, specs, locks, errors):
+    """Check the archives that were actually downloaded, not just the requested lock.
+
+    Unexpected archives are still scanned by the caller; a mismatch also fails incomplete.
+    """
+    expected_roots = {_norm_pkg(_extract_pkg_name(spec)) for spec in specs} & locks.keys()
+    seen = set()
+    for spec, archive in results:
+        name = _norm_pkg(_extract_pkg_name(spec))
+        print(f"  [PROVENANCE] {name}: {os.path.basename(archive)}")
+        if name not in locks:
+            continue
+        seen.add(name)
+        lock = locks[name]
+        if get_downloaded_version(archive) != lock["version"] or not archive.endswith(".whl"):
+            errors.append(
+                f"audit snapshot unexpected archive for {name}: {os.path.basename(archive)}"
+            )
+            continue
+        try:
+            with open(archive, "rb") as fh:
+                digest = _sha256_stream(fh)
+        except OSError as exc:
+            errors.append(f"audit snapshot archive unreadable: {os.path.basename(archive)}: {exc}")
+            continue
+        if digest != lock["wheel_sha256"]:
+            errors.append(f"audit snapshot wheel digest mismatch: {os.path.basename(archive)}")
+    for absent in sorted(expected_roots - seen):
+        errors.append(f"audit snapshot root missing from downloaded archives: {absent}")
+
+
+def _sha256_stream(fh):
+    digest = hashlib.sha256()
+    for chunk in iter(lambda: fh.read(1024 * 1024), b""):
+        digest.update(chunk)
+    return digest.hexdigest()
+
+
 def _pip_download_env() -> dict[str, str]:
     """A scrubbed environment for invoking `pip download`: strips every PIP_* override and forces the resolver at PyPI, with PIP_CONFIG_FILE at /dev/null so a stray pip.conf extra-index-url cannot bypass the pin."""
     env = {**os.environ}
@@ -2007,7 +2106,12 @@ def _collect_flat_dir(dest: str, results: list[tuple[str, str]]) -> None:
 
 
 def _resolve_per_spec_with_deps(
-    specs: list[str], dest: str, env: dict, download_errors: list[str]
+    specs: list[str],
+    dest: str,
+    env: dict,
+    download_errors: list[str],
+    *,
+    audit_locks = None,
 ) -> None:
     """Fallback when the bulk --with-deps resolve fails: resolve each spec alone. A still-failing spec is probed against PyPI, so sdist-only goes to a direct fetch (deps recovered one level) and wheel-present-but-unresolvable to a --no-deps fetch. Only a genuine fetch failure errors (caller exits 2); unfetchable indirect deps are warned, since the named package is still scanned."""
     sdist_dep_followups: list[str] = []
@@ -2079,6 +2183,10 @@ def _resolve_per_spec_with_deps(
     worklist: list[tuple[str, int]] = [(d, 0) for d in sdist_dep_followups]
     while worklist:
         dep, depth = worklist.pop()
+        if audit_locks:
+            dep = _lock_audit_spec(dep, audit_locks, download_errors)
+            if dep is None:
+                continue
         dep_name = _extract_pkg_name(dep)
         key = _norm_pkg(dep_name)
         if key in seen:
@@ -2101,18 +2209,27 @@ def _resolve_per_spec_with_deps(
         try:
             proc = subprocess.run(cmd, capture_output = True, text = True, timeout = 300, env = env)
         except subprocess.TimeoutExpired:
-            print(f"  [WARN] dep download timed out for {dep}", file = sys.stderr)
+            error = f"dep download timed out for {dep}"
+            if audit_locks and key in audit_locks:
+                download_errors.append(error)
+            print(f"  [WARN] {error}", file = sys.stderr)
             continue
         if proc.returncode == 0:
             continue
         meta = _pypi_json(dep_name)
         if meta is None:
-            print(f"  [WARN] could not resolve indirect dep {dep}; skipping", file = sys.stderr)
+            error = f"could not resolve indirect dep {dep}"
+            if audit_locks and key in audit_locks:
+                download_errors.append(error)
+            print(f"  [WARN] {error}; skipping", file = sys.stderr)
             continue
         if not _release_has_wheel(meta, dep_ver):
             fpath, serr = _download_sdist_direct(dep_name, dep_ver, dest, meta = meta)
             if fpath is None:
-                print(f"  [WARN] could not fetch sdist dep {dep}: {serr}", file = sys.stderr)
+                error = f"could not fetch sdist dep {dep}: {serr}"
+                if audit_locks and key in audit_locks:
+                    download_errors.append(error)
+                print(f"  [WARN] {error}", file = sys.stderr)
             elif depth < _MAX_DEP_FOLLOWUP_DEPTH:
                 worklist.extend((d, depth + 1) for d in _requires_dist_for(dep_name, dep_ver, meta))
             continue
@@ -2130,7 +2247,10 @@ def _resolve_per_spec_with_deps(
         try:
             nd = subprocess.run(nd_cmd, capture_output = True, text = True, timeout = 180, env = env)
         except subprocess.TimeoutExpired:
-            print(f"  [WARN] dep --no-deps timed out for {dep}", file = sys.stderr)
+            error = f"dep --no-deps timed out for {dep}"
+            if audit_locks and key in audit_locks:
+                download_errors.append(error)
+            print(f"  [WARN] {error}", file = sys.stderr)
             continue
         if nd.returncode == 0:
             if depth < _MAX_DEP_FOLLOWUP_DEPTH:
@@ -2138,7 +2258,10 @@ def _resolve_per_spec_with_deps(
             continue
         fpath, _serr = _download_sdist_direct(dep_name, dep_ver, dest, meta = meta)
         if fpath is None:
-            print(f"  [WARN] could not resolve indirect dep {dep}; skipping", file = sys.stderr)
+            error = f"could not resolve indirect dep {dep}"
+            if audit_locks and key in audit_locks:
+                download_errors.append(error)
+            print(f"  [WARN] {error}; skipping", file = sys.stderr)
         elif depth < _MAX_DEP_FOLLOWUP_DEPTH:
             worklist.extend((d, depth + 1) for d in _requires_dist_for(dep_name, dep_ver, meta))
 
@@ -2148,6 +2271,47 @@ def download_packages(
     dest: str,
     *,
     with_deps: bool = False,
+    audit_locks = None,
+) -> tuple[list[tuple[str, str]], list[str]]:
+    """Download without installing. Explicit audit locks constrain every pip subprocess."""
+    env = _pip_download_env()
+    if not audit_locks:
+        return _download_packages(specs, dest, env, with_deps = with_deps)
+    errors = []
+    specs = _split_index_specs(specs, errors)
+    specs = [
+        locked
+        for spec in specs
+        if (locked := _lock_audit_spec(spec, audit_locks, errors)) is not None
+    ]
+    # The scrubbed environment may only receive a constraint constructed from a checked-in
+    # snapshot. Never inherit PIP_CONSTRAINT (it can contain arbitrary path/URL/index flags).
+    with tempfile.TemporaryDirectory(prefix = "audit_constraints_") as lock_dir:
+        constraint_path = Path(lock_dir) / "constraints.txt"
+        constraint_path.write_text(
+            "".join(f"{name}=={lock['version']}\n" for name, lock in sorted(audit_locks.items())),
+            encoding = "utf-8",
+        )
+        env["PIP_CONSTRAINT"] = str(constraint_path)
+        results, download_errors = _download_packages(
+            specs,
+            dest,
+            env,
+            with_deps = with_deps,
+            audit_locks = audit_locks,
+        )
+    errors.extend(download_errors)
+    _verify_audit_archives(results, specs, audit_locks, errors)
+    return results, errors
+
+
+def _download_packages(
+    specs: list[str],
+    dest: str,
+    env: dict,
+    *,
+    with_deps: bool = False,
+    audit_locks = None,
 ) -> tuple[list[tuple[str, str]], list[str]]:
     """Download packages to dest using pip download. NEVER installs.
 
@@ -2157,7 +2321,6 @@ def download_packages(
     """
     results: list[tuple[str, str]] = []
     download_errors: list[str] = []
-    env = _pip_download_env()
     specs = _split_index_specs(specs, download_errors)
     if not specs:
         return results, download_errors
@@ -2173,7 +2336,7 @@ def download_packages(
                 f"for {len(specs)} spec(s).",
                 file = sys.stderr,
             )
-            _resolve_per_spec_with_deps(specs, dest, env, download_errors)
+            _resolve_per_spec_with_deps(specs, dest, env, download_errors, audit_locks = audit_locks)
         _collect_flat_dir(dest, results)
     else:
         for spec in specs:
@@ -2999,7 +3162,26 @@ def main() -> int:
             "then exit 0. Review every entry before committing it."
         ),
     )
+    parser.add_argument(
+        "--audit-snapshot",
+        metavar = "SHARD",
+        help = "Use the checked-in exact security audit snapshot for this shard",
+    )
     args = parser.parse_args()
+
+    audit_locks = None
+    if args.audit_snapshot:
+        if args.fix or args.write_baseline:
+            parser.error(
+                "--audit-snapshot cannot alter runtime requirements or regenerate the baseline"
+            )
+        try:
+            audit_locks = _audit_snapshot(
+                args.audit_snapshot, f"{sys.version_info.major}.{sys.version_info.minor}"
+            )
+        except (KeyError, TypeError, ValueError, OSError) as exc:
+            print(f"  [ERROR] Invalid audit snapshot: {exc}", file = sys.stderr)
+            return 2
 
     req_files = list(args.requirements)
     for scan_dir in args.scan_dir:
@@ -3036,10 +3218,23 @@ def main() -> int:
     seen: set[str] = set()
     unique_entries: list[dict] = []
     for e in entries:
+        if audit_locks and _norm_pkg(e["name"]) in audit_locks:
+            from packaging.requirements import InvalidRequirement, Requirement
+            try:
+                requirement = Requirement(e["raw_line"].split("#", 1)[0].strip())
+            except InvalidRequirement as exc:
+                print(f"  [ERROR] Invalid audited requirement: {exc}", file = sys.stderr)
+                return 2
+            if requirement.marker and not requirement.marker.evaluate():
+                continue
         key = e["name"].lower().replace("-", "_").replace(".", "_")
         if key not in seen:
             seen.add(key)
             unique_entries.append(e)
+
+    if audit_locks and not unique_entries:
+        print("  [ERROR] No active requirements for the selected audit snapshot", file = sys.stderr)
+        return 2
 
     specs = [e["spec"] for e in unique_entries]
     mode_label = " (with transitive deps)" if args.with_deps else ""
@@ -3060,6 +3255,7 @@ def main() -> int:
             specs,
             tmpdir,
             with_deps = args.with_deps,
+            audit_locks = audit_locks,
         )
         print(f"  Downloaded {len(downloaded)} archive(s).")
 

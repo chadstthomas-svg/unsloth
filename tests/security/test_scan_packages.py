@@ -2258,6 +2258,41 @@ def _audited_requirements(root):
             yield "pyproject.toml", spec
 
 
+def _audit_policy_requirements(root):
+    """The scanner's checked-in exact audit inputs, while preserving the runtime range.
+
+    Unchanged dependencies still use the original strict guard. An audit snapshot is
+    not an exemption: it must select an exact version for every supported Python,
+    and that version must satisfy the original runtime declaration.
+    """
+    from packaging.requirements import Requirement
+
+    snapshot_path = root / "scripts" / "scan_packages_audit_snapshots.json"
+    pythons = _supported_python_versions(root)
+    for source, spec in _audited_requirements(root):
+        try:
+            requirement = Requirement(spec)
+        except Exception:
+            yield source, spec
+            continue
+        name = sp._norm_pkg(requirement.name)
+        for python in pythons:
+            locks = sp._audit_snapshot("hf-stack-pinned", python, path = snapshot_path)
+            if source != "pyproject.toml" or name not in locks:
+                yield source, spec
+                break
+            if requirement.marker and not requirement.marker.evaluate({"python_version": python}):
+                continue
+            errors = []
+            locked = sp._lock_audit_spec(spec, locks, errors)
+            assert locked and not errors, f"{source}: {errors} on Python {python}"
+            # Same exact audited version the downloader selects; cover each Python separately.
+            yield (
+                f"{source} (audit snapshot)",
+                f"{name}=={locks[name]['version']}; python_version == '{python}'",
+            )
+
+
 # First-party only: unsloth-zoo ships in lockstep, so digest-pinned but not version-pinned.
 FIRST_PARTY_DIGEST_PINNED = {"unsloth-zoo"}
 
@@ -2266,7 +2301,13 @@ PYPROJECT_BOUNDED_RANGE_ALLOWED = {"torch"}
 
 
 def test_digest_pinned_packages_are_pinned_on_every_supported_python():
-    """A digest-pinned third-party package must be `==` pinned on every Python we support.
+    """A digest-pinned third-party package needs an exact audited version on every supported Python.
+
+    Normally this is the runtime declaration. For an additive immutable audit snapshot,
+    the guard checks the actual version-locked input instead; separate blocking broad
+    discovery shards are still required to catch new upstream releases. Their coverage,
+    exact snapshot compatibility and immutable wheel bytes are separately enforced in
+    test_audit_snapshots.py. A new broad discovery finding is still a blocking finding.
 
     The two mechanisms are only coherent together. `file_sha256` deliberately reopens a
     reviewed CRITICAL on ANY edit to the file, because the evidence records a network
@@ -2320,7 +2361,7 @@ def test_digest_pinned_packages_are_pinned_on_every_supported_python():
     floating = []
     covered: dict[str, set[str]] = {}
     present: set[str] = set()
-    for source, spec in _audited_requirements(root):
+    for source, spec in _audit_policy_requirements(root):
         try:
             requirement = Requirement(spec)
         except Exception:
