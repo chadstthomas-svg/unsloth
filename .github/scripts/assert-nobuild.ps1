@@ -26,6 +26,16 @@ $built = @()
 foreach ($line in ($text -split "`r?`n")) {
     # A local file:// build is the overlay the caller chose, not resolution.
     if ($line -imatch 'building [a-z0-9._-]+ @ file://') { continue }
+    # The released Studio extras can resolve the 0.2.178 SDK sdist. It builds a
+    # pure-Python wheel with hatchling (verified PyPI SHA256
+    # b59aca6ba61d43a6d78f0ad03a2230485a26a73d7f5e7b60e9d5e8a70cdba8f2).
+    # Its optional Claude integration finds a separately installed native CLI.
+    # Allow only this exact uv version line; unknown versions and unversioned
+    # pip build lines still fail, and the compiler-error scan below still runs.
+    if ($line -imatch '^\s*building claude[-_]agent[-_]sdk==0\.2\.178\s*$') {
+        Write-Host '[assert] reviewed pure-Python sdist: claude-agent-sdk==0.2.178'
+        continue
+    }
     # pip prints `Building wheel for <pkg>`, uv `Building <pkg>==<ver>`; `==`/` @ ` skips frontend text.
     foreach ($m in [regex]::Matches($line, '(?i)building wheel for ([a-z0-9._-]+)|building ([a-z0-9._-]+)(==| @ )')) {
         $name = if ($m.Groups[1].Success) { $m.Groups[1].Value } else { $m.Groups[2].Value }
