@@ -364,7 +364,10 @@ class GenieX:
                 ckpt = hit[0]
                 key = ckpt.lower()
             seen_checkpoints.add(key)
-            downloaded = matched_entry is not None
+            downloaded = matched_entry is not None and (
+                not preset.get("text_gguf")
+                or _exports().pinned_text_gguf_is_cached(self._geniex_data_dir(), preset)
+            )
             size_gb = preset.get("size_gb")
             mtp_path: Optional[str] = None
             if downloaded:
@@ -394,7 +397,7 @@ class GenieX:
                 "downloaded": downloaded,
                 "recipe": "flm",
                 "runtime": str(
-                    (matched_entry.get("runtime") if matched_entry else None)
+                    (matched_entry.get("runtime") if downloaded else None)
                     or preset.get("runtime")
                     or "llama_cpp"
                 ).lower(),
@@ -714,6 +717,9 @@ def _translate_flm_args(flm_args: Optional[str]) -> list[str]:
     return out
 
 
+_UNVERIFIED_PRESET = "The pinned GGUF is not verified in GenieX's cache. Pull it again before loading."
+
+
 def make_handler(geniex: GenieX, serving: Serving, api_key: str):
     import httpx
 
@@ -997,6 +1003,11 @@ def make_handler(geniex: GenieX, serving: Serving, api_key: str):
             flm_extra = _translate_flm_args(flm_args)
             last_error = "Failed to start GenieX."
             for idx, attempt in enumerate(plan["attempts"]):
+                # A self-healing respawn may hold a row from before the cache changed.
+                if row.get("text_gguf") and not _exports().pinned_text_gguf_is_cached(
+                    geniex._geniex_data_dir(), row
+                ):
+                    return None, _UNVERIFIED_PRESET
                 attempt_ctx = int(attempt.get("ctx") or plan_ctx)
                 attempt_warm_timeout = float(attempt.get("warm_timeout") or warm_timeout)
                 port = _free_port()
@@ -1180,6 +1191,9 @@ def make_handler(geniex: GenieX, serving: Serving, api_key: str):
                 if error:
                     self._error(409, error)
                     return
+                if row.get("text_gguf") and not row["downloaded"]:
+                    self._error(409, _UNVERIFIED_PRESET)
+                    return
                 requested_ctx = (
                     body.get("ctx_size")
                     if isinstance(body.get("ctx_size"), int) and body.get("ctx_size") > 0
@@ -1231,11 +1245,9 @@ def make_handler(geniex: GenieX, serving: Serving, api_key: str):
             if in_use:
                 serving.stop(generation)
             _exports().forget_export(geniex._geniex_data_dir(), row["checkpoint"])
+            # A failed precision-scoped remove is not permission to delete
+            # the entire repository, which may have other cached or loaded variants.
             code, output = geniex.run("remove", row["checkpoint"], "-y", timeout = 120.0)
-            if code and ":" in row["checkpoint"]:
-                code, output = geniex.run(
-                    "remove", row["checkpoint"].split(":", 1)[0], "-y", timeout = 120.0
-                )
             geniex.invalidate_cache()
             if code:
                 self._error(500, output.strip()[-300:] or "geniex remove failed")

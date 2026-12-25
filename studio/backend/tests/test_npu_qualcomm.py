@@ -33,11 +33,15 @@ FAKE_GENIEX = textwrap.dedent(
     if args[0] == "--version":
         print("GenieX CLI Version: v0.12.0"); sys.exit(0)
     if args[0] == "list":
-        print(json.dumps([{"name": "unsloth/Qwen3-0.6B-GGUF", "precisions": ["Q4_0"], "size": 400000000}]))
+        print(os.environ.get("FAKE_GENIEX_MODELS") or json.dumps(
+            [{"name": "unsloth/Qwen3-0.6B-GGUF", "precisions": ["Q4_0"], "size": 400000000}]
+        ))
         sys.exit(0)
     if args[0] == "pull":
         print("downloading 50%"); print("downloading 100%"); sys.exit(0)
     if args[0] == "remove":
+        if args[1] == os.getenv("FAKE_GENIEX_FAIL_REMOVE"):
+            print("precision removal refused"); sys.exit(2)
         sys.exit(0)
     model = args[args.index("--model") + 1]
     if "Broken" in model:
@@ -564,6 +568,7 @@ def test_moon_beam_catalog_selects_single_pass_and_plans_large_models(host, monk
         cached.append({"name": repo, "precisions": [precision]})
 
     monkeypatch.setattr(gh._exports(), "pull_text_gguf", register)
+    monkeypatch.setattr(gx, "pinned_text_gguf_is_cached", lambda *_: True)
     for row in (second, third):
         response = client.post("/v1/pull", json = {"model_name": row["id"]})
         assert "event: complete" in response.text and '"percent": 50' in response.text
@@ -598,8 +603,14 @@ def test_a_pinned_weight_is_registered_only_after_a_complete_download(tmp_path, 
     manifest = directory / "geniex.json"
     assert not manifest.exists()
     path.write_bytes(b"GGUF" * 2)
+    monkeypatch.setattr(gx, "_single_pass_index", lambda *_: False)
+    with pytest.raises(ValueError, match = "unexpected GGUF"):
+        gx.pull_text_gguf(tmp_path, row, lambda _: None)
+    assert not manifest.exists()
+    monkeypatch.setattr(gx, "_single_pass_index", lambda *_: True)
     gx.pull_text_gguf(tmp_path, row, lambda _: None)
     assert json.loads(manifest.read_text())["ModelFile"]["IQ4_XS"]["Name"] == filename
+    assert gx.pinned_text_gguf_is_cached(tmp_path, row)
 
 
 def test_moon_beam_export_inspects_the_tensor_index_before_linking(tmp_path, monkeypatch):
@@ -754,3 +765,90 @@ def test_export_ids_survive_sibling_removal_and_preserve_the_original_slot(tmp_p
     assert len({sibling, original, gx._export_repo(cache, third, "Q8_0")}) == 3
     manifest.unlink()
     assert gx._export_repo(cache, second, "Q4_0") == sibling
+
+
+@pytest.mark.parametrize("wrong_filename", [True, False])
+def test_a_cached_preset_needs_verified_file_provenance(host, tmp_path, monkeypatch, wrong_filename):
+    import huggingface_hub
+
+    client, serving, logged = host
+    repo = "tablinum/Moon-Beam-2-8B-A1B-GGUF"
+    precision = "IQ4_XS"
+    filename = "Moon-Beam-2-8B-A1B-IQ4_XS.gguf"
+    preset = {
+        "checkpoint": f"{repo}:{precision}",
+        "revision": "a" * 40,
+        "text_gguf": filename,
+        "weight_bytes": 8,
+        "size_gb": 0.01,
+    }
+    monkeypatch.setattr(gh.GenieX, "curated_presets", lambda _: [preset])
+    monkeypatch.setenv("FAKE_GENIEX_MODELS", json.dumps([{"name": repo, "precisions": [precision]}]))
+    monkeypatch.setattr(gx, "_single_pass_index", lambda *args: True)
+    cache = tmp_path / "geniex"
+    directory = cache / "models" / repo
+    directory.mkdir(parents = True)
+    stale = directory / ("Moon-Beam-2-8B-A1B-LOOP-IQ4_XS.gguf" if wrong_filename else filename)
+    stale.write_bytes(b"old-gguf")
+    gx.register_in_geniex(stale, repo, precision, cache)
+    payload = {"model_name": gh.safe_model_id(preset["checkpoint"])}
+
+    assert not client.get("/v1/models?show_all=true").json()["data"][0]["downloaded"]
+    assert client.get("/v1/models").json()["data"] == []
+    assert client.post("/v1/load", json = payload).status_code == 409
+    assert not any(args[0] == "serve" for args in logged())
+
+    pulls = []
+
+    def download(**kwargs):
+        pulls.append(kwargs)
+        path = directory / filename
+        path.write_bytes(b"new-gguf")
+        return path
+
+    monkeypatch.setattr(huggingface_hub, "hf_hub_download", download)
+    result = client.post("/v1/pull", json = payload)
+    assert "event: complete" in result.text
+    assert len(pulls) == 1
+    assert pulls[0]["revision"] == preset["revision"]
+    assert pulls[0]["filename"] == filename
+    assert pulls[0]["force_download"] is True
+    assert client.get("/v1/models").json()["data"][0]["downloaded"]
+    assert "event: complete" in client.post("/v1/pull", json = payload).text
+    assert len(pulls) == 1
+    assert client.post("/v1/load", json = payload).status_code == 200
+    assert any(args[0] == "serve" and preset["checkpoint"] in args for args in logged())
+
+    # The same filename, size, and precision at a different preset revision are not a hit.
+    preset["revision"] = "b" * 40
+    assert not client.get("/v1/models?show_all=true").json()["data"][0]["downloaded"]
+    assert client.post("/v1/load", json = payload).status_code == 409
+    preset["revision"] = "a" * 40
+
+    # A file replaced outside Studio must not inherit the sidecar's provenance.
+    replacement = directory / "replacement"
+    replacement.write_bytes(b"bad-gguf")
+    replacement.replace(directory / filename)
+    assert client.get("/v1/models").json()["data"] == []
+    assert client.post("/v1/load", json = payload).status_code == 409
+    # Respawn must re-check the file even though desired_load has an older row.
+    gh._kill_process_tree(serving.process)
+    response = client.post("/v1/chat/completions", json = {"messages": []})
+    assert response.status_code == 503 and "pinned GGUF is not verified" in response.text
+    assert sum(args[0] == "serve" for args in logged()) == 1
+
+
+def test_failed_precision_delete_never_retries_a_whole_repo(host, monkeypatch):
+    client, serving, logged = host
+    repo = "unsloth/Qwen3-0.6B-GGUF"
+    target, sibling = f"{repo}:Q4_0", f"{repo}:Q8_0"
+    monkeypatch.setenv(
+        "FAKE_GENIEX_MODELS", json.dumps([{"name": repo, "precisions": ["Q4_0", "Q8_0"]}])
+    )
+    monkeypatch.setenv("FAKE_GENIEX_FAIL_REMOVE", target)
+    assert client.post("/v1/load", json = {"model_name": sibling}).status_code == 200
+    assert serving.alive() and serving.tag == sibling
+    response = client.post("/v1/delete", json = {"model_name": target})
+    assert response.status_code == 500 and "precision removal refused" in response.text
+    assert [args for args in logged() if args[0] == "remove"] == [["remove", target, "-y"]]
+    assert serving.alive() and serving.tag == sibling
