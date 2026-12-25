@@ -5,6 +5,8 @@
 
 import fnmatch
 import re
+import shlex
+import tomllib
 from pathlib import Path
 
 import pytest
@@ -223,6 +225,28 @@ class TestTheSplitKeepsTheSelectionItInherited:
         jobs = [_workflow(path)["jobs"][job] for path, job in _SHARD_JOBS]
         for field in ("runs-on", "timeout-minutes", "name"):
             assert jobs[0][field] == jobs[1][field], f"the two jobs differ in {field!r}"
+
+    def test_zoo_install_respects_the_published_hf_windows(self):
+        """Zoo HEAD is tested, but the blocking CPU suites must use supported HF dependencies."""
+        hf = tomllib.loads((REPO_ROOT / "pyproject.toml").read_text(encoding = "utf-8"))["project"][
+            "optional-dependencies"
+        ]["huggingfacenotorch"]
+        windows = {r for r in hf if r.startswith(("datasets>=", "transformers>=", "trl>="))}
+        assert len(windows) == 3, windows
+        for path, job in _SHARD_JOBS:
+            step = next(
+                s
+                for s in _workflow(path)["jobs"][job]["steps"]
+                if s.get("name") == "Install deps (shared shape with backend pytest job)"
+            )
+            # Read the Zoo install command, not the earlier transformers install: its
+            # dependency resolution can upgrade packages and -e . --no-deps will not fix it.
+            command = next(
+                line
+                for line in step["run"].replace(chr(92) + chr(10), " ").splitlines()
+                if "if uv pip install" in line and "unsloth_zoo @ git+" in line
+            )
+            assert windows <= set(shlex.split(command.removesuffix("; then"))), path
 
     def test_the_split_out_shards_skip_what_only_backend_tests_use(self):
         """Every distributed job paid for a pip cache restore (uv installs without it), node and the
