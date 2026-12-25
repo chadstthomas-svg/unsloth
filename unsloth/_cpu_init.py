@@ -90,6 +90,17 @@ class FastLanguageModel(FastCPUModel):
 
         require_gguf_package(kwargs.get("gguf_file"))
         refuse_gguf_packed_on_cpu(kwargs)
+        # Older Zoo versions pass unknown kwargs to transformers; only use the resolver when supported.
+        from inspect import signature
+
+        if (
+            "rope_scaling_resolver" in signature(FastCPUModel.from_pretrained).parameters
+            and "rope_scaling_resolver" not in kwargs
+        ):
+            from ._cpu_rope_scaling import _fold_rope_parameters, load_rope_overrides
+            kwargs["rope_scaling_resolver"] = load_rope_overrides
+            if kwargs.get("rope_parameters") is not None:
+                kwargs["rope_scaling"] = _fold_rope_parameters(kwargs.get("rope_scaling"), kwargs)
         model, tokenizer = FastCPUModel.from_pretrained(*args, **kwargs)
         loader_tile_mlp(model, unsloth_tiled_mlp)
         _report_cpu_memory("load", model)
