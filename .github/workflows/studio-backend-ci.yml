@@ -469,9 +469,15 @@ jobs:
           uv pip install --system 'transformers>=4.51,<=5.18.0' sentence-transformers
           # bitsandbytes: hard import in unsloth/models/_utils.py; recent versions import on CPU.
           uv pip install --system 'bitsandbytes>=0.45'
-          # zoo from git main (needed by the conftest preload), with deps so triton is installed.
+          # Zoo from git main (needed by the conftest preload), with deps so triton is installed.
+          # The editable install below is --no-deps: enforce this repo's published windows in
+          # the same resolution, so Zoo cannot silently upgrade them past our supported range.
+          # version-compat-ci.yml separately exercises the unpinned latest canary.
           for attempt in 1 2 3; do
-            if uv pip install --system "unsloth_zoo @ git+https://github.com/unslothai/unsloth-zoo"; then
+            if uv pip install --system "unsloth_zoo @ git+https://github.com/unslothai/unsloth-zoo" \
+              'datasets>=3.4.1,!=4.0.*,!=4.1.0,!=4.4.*,!=4.5.0,<5.0.0' \
+              'transformers>=4.52.4,!=4.53.0,!=4.54.0,!=4.55.0,!=4.55.1,!=4.57.0,!=4.57.4,!=4.57.5,!=5.0.0,!=5.1.0,<=5.18.0' \
+              'trl>=0.18.2,!=0.19.0,<=1.19.0'; then
               break
             fi
             [ "$attempt" -eq 3 ] && { echo "::error::unsloth_zoo install failed after 3 attempts"; exit 1; }
