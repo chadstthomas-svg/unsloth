@@ -8,11 +8,13 @@ import time
 from urllib.parse import parse_qs
 
 from mcp.client.auth import oauth2
-from mcp.shared.auth import OAuthClientInformationFull, OAuthToken
+from mcp.shared.auth import OAuthClientInformationFull, OAuthMetadata
 
 from core.inference import mcp_client
 
 URL = "https://mcp.example.com/mcp"
+ISSUER = "https://mcp.example.com"
+TOKEN_ENDPOINT = ISSUER + "/token"
 http = getattr(oauth2, "httpx2", None) or oauth2.httpx
 
 
@@ -48,8 +50,32 @@ class _RotatingServer:
         return http.Response(200 if token in self.access_tokens else 401, request = request)
 
 
+def _metadata():
+    return OAuthMetadata(
+        issuer = ISSUER,
+        authorization_endpoint = ISSUER + "/authorize",
+        token_endpoint = TOKEN_ENDPOINT,
+    )
+
+
 async def _connect(server):
     auth = mcp_client._oauth(URL)
+
+    # FastMCP >= 4.2 rediscovers the issuer before using a reloaded refresh token.
+    # Return only the fictitious server's public metadata; keep token exchange
+    # and resource responses on the real SDK auth generator below.
+    def discovery(request):
+        assert request.method == "GET" and request.url.host == "mcp.example.com"
+        if request.url.path.startswith("/.well-known/oauth-protected-resource"):
+            return http.Response(
+                200, json = {"resource": URL, "authorization_servers": [ISSUER]}, request = request
+            )
+        assert request.url.path == "/.well-known/oauth-authorization-server"
+        return http.Response(
+            200, json = _metadata().model_dump(mode = "json", exclude_none = True), request = request
+        )
+
+    auth.httpx_client_factory = lambda: http.AsyncClient(transport = http.MockTransport(discovery))
     gen = auth.async_auth_flow(http.Request("POST", URL))
     response = None
     try:
@@ -67,7 +93,8 @@ def _run_parallel_refresh(tmp_path, monkeypatch):
     monkeypatch.setattr(mcp_client, "_oauth_token_store", None)
 
     async def seed():
-        adapter = mcp_client._oauth(URL).token_storage_adapter
+        auth = mcp_client._oauth(URL)
+        adapter = auth.token_storage_adapter
         await adapter.set_client_info(
             OAuthClientInformationFull(
                 client_id = "client",
@@ -75,7 +102,23 @@ def _run_parallel_refresh(tmp_path, monkeypatch):
                 token_endpoint_auth_method = "none",
             )
         )
-        await adapter.set_tokens(OAuthToken(access_token = "stale", refresh_token = "r0", expires_in = 1))
+        # Seed a completed sign-in using the SDK token response handler, which
+        # records the issuer/client binding on newer SDKs.
+        await auth._initialize()
+        auth.context.auth_server_url = ISSUER
+        auth.context.oauth_metadata = _metadata()
+        await auth._handle_token_response(
+            http.Response(
+                200,
+                json = {
+                    "access_token": "stale",
+                    "refresh_token": "r0",
+                    "token_type": "Bearer",
+                    "expires_in": 1,
+                },
+                request = http.Request("POST", TOKEN_ENDPOINT),
+            )
+        )
 
     asyncio.run(seed())
     time.sleep(1.1)

@@ -24,6 +24,7 @@ _NOT_LAUNCHES = {
         "compiled",
         "call",
     },  # a CompiledKernel built by warmup(enable_fp_fusion=True)
+    "adam8bit_blockwise.py": {"compiled"},  # _run caches kernel.warmup(enable_fp_fusion=True)
     "utils.py": {"plan"},
     "nf4.py": {"kernel"},
     "triton_launch.py": {"kernel"},
@@ -76,10 +77,14 @@ def test_nf4_options_and_warmup_carry_fp_fusion():
     assert '"enable_fp_fusion": bool(fp_fusion)' in nf4
     gemv = (KERNELS / "nf4_gemv.py").read_text(encoding = "utf-8")
     assert gemv.count("enable_fp_fusion = True") == 2
-    int4 = ast.parse((KERNELS / "int4_packed.py").read_text(encoding = "utf-8"))
+    _assert_warmup_fp_fusion(KERNELS / "int4_packed.py")
+
+
+def _assert_warmup_fp_fusion(path):
+    tree = ast.parse(path.read_text(encoding = "utf-8"))
     warmups = [
         node
-        for node in ast.walk(int4)
+        for node in ast.walk(tree)
         if isinstance(node, ast.Call) and getattr(node.func, "attr", None) == "warmup"
     ]
     assert warmups and all(
@@ -88,6 +93,46 @@ def test_nf4_options_and_warmup_carry_fp_fusion():
             for k in node.keywords
         )
         for node in warmups
+    )
+
+
+def test_adam8bit_precompiled_launch_carries_fp_fusion():
+    # CompiledKernel cannot accept compile options, so require them where the
+    # cached kernel is constructed, as well as the normal JIT fallback.
+    path = KERNELS / "adam8bit_blockwise.py"
+    _assert_warmup_fp_fusion(path)
+    tree = ast.parse(path.read_text(encoding = "utf-8"))
+    run = next(n for n in tree.body if isinstance(n, ast.FunctionDef) and n.name == "_run")
+    warmups = [
+        node
+        for node in ast.walk(run)
+        if isinstance(node, ast.Assign)
+        and any(isinstance(t, ast.Name) and t.id == "compiled" for t in node.targets)
+        and isinstance(node.value, ast.Call)
+        and getattr(node.value.func, "attr", None) == "warmup"
+    ]
+    assert len(warmups) == 1
+    # Every excluded compiled launch in this file must belong to this one path.
+    compiled_launches = [
+        n
+        for n in ast.walk(tree)
+        if isinstance(n, ast.Call)
+        and isinstance(n.func, ast.Subscript)
+        and isinstance(n.func.value, ast.Name)
+        and n.func.value.id == "compiled"
+    ]
+    assert len(compiled_launches) == 1 and compiled_launches[0] in list(ast.walk(run))
+    fallbacks = [
+        n
+        for n in ast.walk(run)
+        if isinstance(n, ast.Call)
+        and isinstance(n.func, ast.Subscript)
+        and isinstance(n.func.value, ast.Name)
+        and n.func.value.id == "kernel"
+    ]
+    assert len(fallbacks) == 1 and any(
+        k.arg == "enable_fp_fusion" and getattr(k.value, "value", None) is True
+        for k in fallbacks[0].keywords
     )
 
 

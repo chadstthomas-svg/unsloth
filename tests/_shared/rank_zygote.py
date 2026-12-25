@@ -54,6 +54,12 @@ _RANK_NEUTRAL_READS = {
         "unsloth/device_type.py:distributed_launch",
         "unsloth/models/_utils.py:<module>",
     ),
+    # Whether expert outputs may stay in host RAM: never without exactly one CUDA device.
+    (
+        "WORLD_SIZE",
+        "unsloth_zoo/kept_outputs.py:measured_platform",
+        "unsloth_zoo/temporary_patches/moe_frozen_experts.py:_switch",
+    ),
 }
 # Read by the CUDA / ROCm runtimes outside os.environ, so compared whatever the recorder saw.
 _DEVICE_MASKS = ("CUDA_VISIBLE_DEVICES", "HIP_VISIBLE_DEVICES", "ROCR_VISIBLE_DEVICES")
@@ -1140,12 +1146,14 @@ def _why_not(module) -> str | None:
             and value in (None, "")
         ):
             continue
-        if _Z["rank_neutral"] and all(
-            (key, reader, caller) in _RANK_NEUTRAL_READS
+        unlisted = sorted(
+            f"{reader} from {caller}"
             for reader, caller in _Z["env_readers"].get(key, ())
-        ):
+            if (key, reader, caller) not in _RANK_NEUTRAL_READS
+        )
+        if _Z["rank_neutral"] and not unlisted:
             continue
-        return f"env {key}"
+        return f"env {key}" + (f" (read by {', '.join(unlisted)})" if unlisted else "")
     for scan in _Z["env_scans"]:
         prefix = _PREFIX_SCANS.get(scan)
         if prefix is None:
