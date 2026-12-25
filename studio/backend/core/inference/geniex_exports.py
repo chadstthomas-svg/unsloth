@@ -211,22 +211,77 @@ def register_in_geniex(gguf_path: Path, repo_name: str, precision: str, geniex_c
     return manifest_path
 
 
+def _pinned_text_spec(row: dict[str, Any]) -> tuple[str, str, str, str, int]:
+    repo, _, quant = str(row.get("checkpoint") or "").partition(":")
+    filename = row.get("text_gguf")
+    revision = row.get("revision")
+    size = row.get("weight_bytes")
+    if (
+        not re.fullmatch(r"[\w-]+/[\w-][\w.-]*", repo)
+        or not isinstance(filename, str)
+        or not re.fullmatch(r"[\w-][\w.-]*\.gguf", filename)
+        or not isinstance(revision, str)
+        or not re.fullmatch("[a-f0-9]{40}", revision)
+        or type(size) is not int
+        or size <= 0
+        or not is_text_gguf(Path(filename))
+        or detect_quant_from_filename(Path(filename)) != quant
+    ):
+        raise ValueError("Invalid single-file GGUF preset.")
+    return repo, quant, filename, revision, size
+
+
+def _pin_receipt(path: Path, revision: str) -> dict[str, Any]:
+    stat = path.stat()
+    return {
+        "name": path.name,
+        "revision": revision,
+        "size": stat.st_size,
+        "mtime_ns": stat.st_mtime_ns,
+        "ctime_ns": stat.st_ctime_ns,
+        "device": stat.st_dev,
+        "inode": stat.st_ino,
+    }
+
+
+def _pin_receipt_path(directory: Path, quant: str) -> Path:
+    return directory / f".unsloth-pin-{quant}.json"
+
+
+def pinned_text_gguf_is_cached(cache: Path, row: dict[str, Any]) -> bool:
+    """Check the manifest slot GenieX resolves and Studio's completed-download receipt."""
+    try:
+        repo, quant, filename, revision, size = _pinned_text_spec(row)
+        directory = cache / "models" / repo
+        manifest = json.loads((directory / "geniex.json").read_text(encoding = "utf-8"))
+        file_info = manifest["ModelFile"][quant]
+        if (
+            manifest["Name"] != repo
+            or manifest["PluginId"] != "llama_cpp"
+            or file_info["Name"] != filename
+            or file_info["Size"] != size
+            or file_info["Downloaded"] is not True
+        ):
+            return False
+        path = directory / filename
+        receipt = json.loads(_pin_receipt_path(directory, quant).read_text(encoding = "utf-8"))
+        actual = _pin_receipt(path, revision)
+        return (
+            path.is_file()
+            and actual["size"] == size
+            and receipt == actual
+            and valid_text_export(path)
+        )
+    except (KeyError, OSError, TypeError, ValueError):
+        return False
+
+
 def pull_text_gguf(cache: Path, row: dict[str, Any], progress: Callable[[int], None]) -> None:
     """Pin both revision and file. GenieX's precision filter can match multiple weights."""
     from huggingface_hub import hf_hub_download
     from tqdm import tqdm
 
-    repo, _, quant = row["checkpoint"].partition(":")
-    filename = row["text_gguf"]
-    revision = row["revision"]
-    if (
-        not re.fullmatch(r"[\w-]+/[\w-][\w.-]*", repo)
-        or not re.fullmatch(r"[\w-][\w.-]*\.gguf", filename)
-        or not re.fullmatch("[a-f0-9]{40}", revision)
-        or not is_text_gguf(Path(filename))
-        or detect_quant_from_filename(Path(filename)) != quant
-    ):
-        raise ValueError("Invalid single-file GGUF preset.")
+    repo, quant, filename, revision, size = _pinned_text_spec(row)
 
     class DownloadProgress(tqdm):
         def update(self, n = 1):
@@ -243,12 +298,23 @@ def pull_text_gguf(cache: Path, row: dict[str, Any], progress: Callable[[int], N
             filename = filename,
             revision = revision,
             local_dir = destination,
+            # Do not accept an existing unproven local_dir file on a Hub error.
+            force_download = True,
             tqdm_class = DownloadProgress,
         )
     )
-    if path.name != filename or path.stat().st_size != row["weight_bytes"]:
+    if path.name != filename or path.stat().st_size != size or not valid_text_export(path):
         raise ValueError(f"Incomplete or unexpected GGUF for {repo}.")
-    register_in_geniex(path, repo, quant, cache)
+    directory = register_in_geniex(path, repo, quant, cache).parent
+    receipt = _pin_receipt_path(directory, quant)
+    tmp = directory / f".{uuid.uuid4().hex}.pin"
+    try:
+        tmp.write_text(
+            json.dumps(_pin_receipt(directory / filename, revision)), encoding = "utf-8"
+        )
+        os.replace(tmp, receipt)
+    finally:
+        tmp.unlink(missing_ok = True)
 
 
 def _removed_path(geniex_cache: Path) -> Path:
