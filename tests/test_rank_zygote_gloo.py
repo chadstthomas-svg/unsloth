@@ -141,10 +141,8 @@ def _drive(tmp, cases):
     report = {}
     for name, (env, import_first, *group_first) in cases.items():
         if env.get("MASTER_PORT") == "0":
-            import socket
-            with socket.socket() as probe:
-                probe.bind(("127.0.0.1", 0))
-                env = {**env, "MASTER_PORT": str(probe.getsockname()[1])}
+            from _rendezvous_port import free_port  # tests/ is on the driver's path
+            env = {**env, "MASTER_PORT": str(free_port())}
         outs = [os.path.join(tmp, f"{name}_{r}.json") for r in range(2)]
         procs = [
             ctx.Process(
@@ -293,14 +291,15 @@ def test_the_env_layout_reaches_the_import(runs):
 def test_the_zygote_path_is_taken(runs):
     _, _, summary = runs
     counts, reasons = summary["counts"], summary["reasons"]
+    why = (counts, reasons)
     # imports_first's 2 ranks import transformers before the conftest, so they respawn.
-    assert counts["hit"] >= 4, summary
-    assert counts["start"] >= 8, summary
-    assert counts["respawn"] <= 2, summary
+    assert counts["hit"] >= 4, why
+    assert counts["start"] >= 8, why
+    assert counts["respawn"] <= 2, why
     assert set(reasons) <= {
         "spawned: observed",
         "imported transformers before the conftest",
-    }, summary
+    }, why
 
 
 @pytest.mark.parametrize("name", sorted(GROUP_CASES))

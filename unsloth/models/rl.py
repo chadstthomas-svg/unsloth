@@ -4330,9 +4330,7 @@ def _patch_trl_rl_trainers_impl(trainer_file = "grpo_trainer"):
                 "\n        # PEFT initialization logic removed via script for trl >= 1.4.0\n"
             )
 
-            patched = re.sub(
-                peft_pattern, replacement_comment, RLTrainer_source, flags = re.DOTALL
-            )
+            patched = re.sub(peft_pattern, replacement_comment, RLTrainer_source, flags = re.DOTALL)
             if patched is RLTrainer_source or patched == RLTrainer_source:
                 # TRL main restructured the guard into a multi-line `if (` condition;
                 # anchor on the block's start through the same ref_param copy end.
