@@ -17,6 +17,7 @@ on:
       - 'studio/src-tauri/Cargo.toml'
       - 'scripts/scan_packages.py'
       - 'scripts/scan_packages_baseline.json'
+      - 'scripts/scan_packages_audit_snapshots.json'
       # Scripts and inputs the gating steps read on a pull request.
       - 'scripts/lockfile_supply_chain_audit.py'
       - 'studio/package-lock.json'
@@ -630,6 +631,23 @@ jobs:
           - name: 'pip scan-packages :: audio-torch280'
             id: audio-torch280
             files: 'audio-torch280'
+          # Add deterministic snapshots alongside, never instead of, the original
+          # broad blocking discovery shards. Those still detect release-day drift.
+          - name: 'pip scan-packages :: hf-stack-pinned'
+            id: hf-stack-pinned
+            files: 'unsloth-deps no-torch-runtime'
+            snapshot: hf-stack-pinned
+          - name: 'pip scan-packages :: studio-pinned'
+            id: studio-pinned
+            files: 'studio overrides extras-no-deps audio-torch210'
+            snapshot: studio-pinned
+          # Retain the exact reviewed archive selected by prior independent fallback
+          # resolves, even though it is outside the supported runtime snapshots.
+          - name: 'pip scan-packages :: transformers-reviewed'
+            id: transformers-reviewed
+            files: ''
+            snapshot: transformers-reviewed
+            package: 'transformers==5.27.1'
     steps:
       # Egress block: this job only fetches PyPI archives.
       - name: Harden runner (egress block)
@@ -733,6 +751,8 @@ jobs:
         # scripts/scan_packages_baseline.json). One `pip download` per shard dedups the closure.
         env:
           SHARD_FILES: ${{ matrix.shard.files }}
+          AUDIT_SNAPSHOT: ${{ matrix.shard.snapshot }}
+          REVIEWED_SPEC: ${{ matrix.shard.package }}
           # "1" = blocking; set "0" to return to advisory.
           SCAN_ENFORCE: "1"
         run: |
@@ -741,6 +761,10 @@ jobs:
           LOG="logs-scan-packages-${{ matrix.shard.id }}.txt"
           echo "::group::shard ${{ matrix.shard.id }} input files"
           REQ_ARGS=()
+          SNAPSHOT_ARGS=()
+          if [ -n "$AUDIT_SNAPSHOT" ]; then
+            SNAPSHOT_ARGS=( --audit-snapshot "$AUDIT_SNAPSHOT" )
+          fi
           for f in $SHARD_FILES; do
             if grep -qE '^[^#[:space:]]' "audit-reqs/$f.txt"; then
               echo "  + audit-reqs/$f.txt"
@@ -749,13 +773,17 @@ jobs:
               echo "  - audit-reqs/$f.txt (empty after git+ filter, skipping)"
             fi
           done
+          if [ -n "$REVIEWED_SPEC" ]; then
+            echo "  + reviewed snapshot: $REVIEWED_SPEC"
+            REQ_ARGS+=( "$REVIEWED_SPEC" )
+          fi
           echo "::endgroup::"
           rc=0
           if [ ${#REQ_ARGS[@]} -eq 0 ]; then
             echo "[security-audit] shard ${{ matrix.shard.id }}: no PyPI specs, nothing to scan" \
               | tee "$LOG"
           else
-            python scripts/scan_packages.py --with-deps "${REQ_ARGS[@]}" \
+            python scripts/scan_packages.py --with-deps "${SNAPSHOT_ARGS[@]}" "${REQ_ARGS[@]}" \
               2>&1 | tee "$LOG"
             rc=${PIPESTATUS[0]}
           fi
@@ -764,6 +792,7 @@ jobs:
             echo
             echo "### Files in this shard"
             for f in $SHARD_FILES; do echo "- audit-reqs/$f.txt"; done
+            if [ -n "$REVIEWED_SPEC" ]; then echo "- $REVIEWED_SPEC"; fi
             echo
             echo "scan_packages.py exit code: $rc (enforce=$SCAN_ENFORCE)"
             echo
@@ -784,6 +813,7 @@ jobs:
           path: |
             logs-scan-packages-${{ matrix.shard.id }}.txt
             audit-reqs/
+            scripts/scan_packages_audit_snapshots.json
           retention-days: 30
 
   # ─────────────────────────────────────────────────────────────────────
