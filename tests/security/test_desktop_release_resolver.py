@@ -173,3 +173,69 @@ esac
     )
     assert result.returncode == returncode, result.stdout + result.stderr
     assert (output.exists() and "unreleased=true" in output.read_text()) == unreleased
+
+@pytest.mark.parametrize(
+    "event,repo,mode,returncode,applicable",
+    [
+        ("schedule", "fork/unsloth", "empty", 0, "false"),
+        ("schedule", "fork/unsloth", "present", 0, "true"),
+        ("schedule", "fork/unsloth", "api-error", 1, None),
+        ("schedule", "fork/unsloth", "invalid", 1, None),
+        ("schedule", "unslothai/unsloth", "api-error", 0, "true"),
+        ("workflow_dispatch", "fork/unsloth", "api-error", 0, "true"),
+        ("pull_request", "fork/unsloth", "api-error", 0, "true"),
+    ],
+)
+def test_released_product_context_is_only_unavailable_for_empty_fork_schedule(
+    tmp_path, event, repo, mode, returncode, applicable
+):
+    workflow = yaml.safe_load(WORKFLOW.read_text(encoding = "utf-8"))
+    step = workflow["jobs"]["released-product-context"]["steps"][0]
+    gh = tmp_path / "gh"
+    gh.write_text("""#!/bin/sh
+set -eu
+case "$MODE" in
+  empty) printf '%s\n' '[]' ;;
+  present) printf '%s\n' '[{"tagName":"v0.1.811-beta"}]' ;;
+  invalid) printf '%s\n' '{}' ;;
+  api-error) exit 1 ;;
+  *) exit 2 ;;
+esac
+""")
+    gh.chmod(0o755)
+    output = tmp_path / "context"
+    result = subprocess.run(
+        ["bash", "-e", "-c", step["run"]],
+        env = {
+            **os.environ,
+            "PATH": f'{tmp_path}:{os.environ["PATH"]}',
+            "MODE": mode,
+            "EVENT_NAME": event,
+            "REPOSITORY": repo,
+            "REL_REPO": repo,
+            "GITHUB_OUTPUT": str(output),
+        },
+        capture_output = True,
+        text = True,
+        check = False,
+    )
+    assert result.returncode == returncode, result.stdout + result.stderr
+    if applicable is None:
+        assert not output.exists()
+    else:
+        assert output.read_text() == f"applicable={applicable}\n"
+
+
+def test_released_product_gate_does_not_gate_pr_artifact_coverage():
+    jobs = yaml.safe_load(WORKFLOW.read_text(encoding = "utf-8"))["jobs"]
+    assert jobs["appimage-pr-build"]["if"] == "github.event_name == 'pull_request'"
+    for name in ("macos", "linux", "windows"):
+        assert jobs[name]["needs"] == "released-product-context"
+        assert "needs.released-product-context.outputs.applicable == 'true'" in jobs[name]["if"]
+    for name in ("appimage-portability", "appimage-model-download"):
+        assert jobs[name]["needs"] == ["appimage-pr-build", "released-product-context"]
+        condition = jobs[name]["if"]
+        assert "github.event_name == 'pull_request' && needs.appimage-pr-build.result == 'success'" in condition
+        assert "github.event_name != 'pull_request' && needs.released-product-context.result == 'success'" in condition
+        assert "needs.released-product-context.outputs.applicable == 'true'" in condition
+        assert any(step.get("name") == "Download the AppImage built from this PR" for step in jobs[name]["steps"])

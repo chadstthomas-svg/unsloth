@@ -82,10 +82,39 @@ env:
   UNSLOTH_STUDIO_DISABLE_PUBLIC_CHECK: '1'
 
 jobs:
+  # A fork schedule without any releases cannot test a shipped product. Do not silently test
+  # upstream binaries instead; explicit dispatch and existing release repositories still fail
+  # on missing assets. PR AppImage build/tests below continue to use their own source artifact.
+  released-product-context:
+    name: Determine released-product coverage
+    runs-on: ubuntu-latest
+    # Like the download lanes, this listing must see drafts; inherit contents: write.
+    outputs:
+      applicable: ${{ steps.context.outputs.applicable }}
+    steps:
+      - name: Check whether this fork schedule has releases
+        id: context
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          EVENT_NAME: ${{ github.event_name }}
+          REPOSITORY: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          applicable=true
+          if [ "$EVENT_NAME" = schedule ] && [ "$REPOSITORY" != unslothai/unsloth ]; then
+            releases="$(gh release list --repo "$REL_REPO" --limit 1 --json tagName)"
+            applicable="$(python3 -c 'import json, sys; releases=json.load(sys.stdin); print("true" if releases else "false") if isinstance(releases, list) else sys.exit("invalid GitHub release listing")' <<< "$releases")"
+            if [ "$applicable" = false ]; then
+              echo "::notice::No releases in $REL_REPO; shipped-product checks are not applicable to this fork schedule"
+            fi
+          fi
+          echo "applicable=$applicable" >> "$GITHUB_OUTPUT"
+
   # ── macOS: .dmg, Apple Silicon ────────────────────────────────────────────
   macos:
     # Fork PR tokens are read-only and cannot list drafts; skip, not fail: a trigger property.
-    if: (github.event.pull_request.head.repo.fork != true) && (github.event_name != 'pull_request' || !github.event.pull_request.draft)
+    needs: released-product-context
+    if: needs.released-product-context.outputs.applicable == 'true' && (github.event.pull_request.head.repo.fork != true) && (github.event_name != 'pull_request' || !github.event.pull_request.draft)
     name: desktop macOS ${{ matrix.os }}
     runs-on: ${{ matrix.os }}
     timeout-minutes: 45
@@ -295,7 +324,8 @@ jobs:
   # ── Linux: .deb and .AppImage, with a real webview under Xvfb ────────────
   linux:
     # See the macOS job: a fork PR's token cannot list drafts, so skip rather than fail.
-    if: github.event.pull_request.head.repo.fork != true
+    needs: released-product-context
+    if: needs.released-product-context.outputs.applicable == 'true' && github.event.pull_request.head.repo.fork != true
     name: desktop linux ${{ matrix.kind }} ${{ matrix.arch }}
     runs-on: ${{ matrix.os }}
     timeout-minutes: 45
@@ -606,10 +636,12 @@ jobs:
 
   # Plain images omit host GTK, WebKitGTK and AppIndicator; host_webkit lanes install WebKitGTK.
   appimage-portability:
-    needs: appimage-pr-build
+    needs: [appimage-pr-build, released-product-context]
     if: >-
       always() &&
-      (github.event_name != 'pull_request' || needs.appimage-pr-build.result == 'success')
+      ((github.event_name == 'pull_request' && needs.appimage-pr-build.result == 'success') ||
+       (github.event_name != 'pull_request' && needs.released-product-context.result == 'success' &&
+        needs.released-product-context.outputs.applicable == 'true'))
     name: AppImage ${{ matrix.label }}
     runs-on: ubuntu-22.04
     container: ${{ matrix.image }}
@@ -859,10 +891,12 @@ jobs:
 
   # WebDriver uses the same PR artifact to exercise a real model download request.
   appimage-model-download:
-    needs: appimage-pr-build
+    needs: [appimage-pr-build, released-product-context]
     if: >-
       always() &&
-      (github.event_name != 'pull_request' || needs.appimage-pr-build.result == 'success')
+      ((github.event_name == 'pull_request' && needs.appimage-pr-build.result == 'success') ||
+       (github.event_name != 'pull_request' && needs.released-product-context.result == 'success' &&
+        needs.released-product-context.outputs.applicable == 'true'))
     name: AppImage model download E2E
     runs-on: ubuntu-22.04
     timeout-minutes: 25
@@ -951,7 +985,8 @@ jobs:
   # ── Windows: NSIS setup.exe, silent install ──────────────────────────────
   windows:
     # See the macOS job: a fork PR's token cannot list drafts, so skip rather than fail.
-    if: (github.event.pull_request.head.repo.fork != true) && (github.event_name != 'pull_request' || !github.event.pull_request.draft)
+    needs: released-product-context
+    if: needs.released-product-context.outputs.applicable == 'true' && (github.event.pull_request.head.repo.fork != true) && (github.event_name != 'pull_request' || !github.event.pull_request.draft)
     name: desktop windows
     runs-on: windows-latest
     # 60, not 45: a full torch install is slowest on Windows.
