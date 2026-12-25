@@ -7,18 +7,19 @@ import asyncio
 import time
 
 from mcp.client.auth import oauth2
-from mcp.shared.auth import OAuthClientInformationFull, OAuthMetadata, OAuthToken
+from mcp.shared.auth import OAuthClientInformationFull, OAuthMetadata
 
 from core.inference import mcp_client
 
 URL = "https://mcp.example.com/mcp"
-TOKEN_ENDPOINT = "https://mcp.example.com/api/auth/oauth2/token"
+ISSUER = "https://mcp.example.com/api/auth"
+TOKEN_ENDPOINT = ISSUER + "/oauth2/token"
 http = getattr(oauth2, "httpx2", None) or oauth2.httpx
 
 
 def _metadata():
     return OAuthMetadata(
-        issuer = "https://mcp.example.com/api/auth",
+        issuer = ISSUER,
         authorization_endpoint = "https://mcp.example.com/api/auth/oauth2/authorize",
         token_endpoint = TOKEN_ENDPOINT,
     )
@@ -33,14 +34,43 @@ async def _sign_in():
             token_endpoint_auth_method = "none",
         )
     )
+    await auth._initialize()
+    auth.context.auth_server_url = ISSUER
     auth.context.oauth_metadata = _metadata()
-    await auth.token_storage_adapter.set_tokens(
-        OAuthToken(access_token = "old", refresh_token = "r0", expires_in = 1)
+    await auth._handle_token_response(
+        http.Response(
+            200,
+            json = {
+                "access_token": "old",
+                "refresh_token": "r0",
+                "token_type": "Bearer",
+                "expires_in": 1,
+            },
+            request = http.Request("POST", TOKEN_ENDPOINT),
+        )
     )
 
 
 async def _first_request_of_next_connection():
-    gen = mcp_client._oauth(URL).async_auth_flow(http.Request("POST", URL))
+    auth = mcp_client._oauth(URL)
+    # Keep verifying the Studio metadata cache independently of versions of
+    # FastMCP that rediscover the issuer before using a saved refresh token.
+    await auth._initialize()
+    assert str(auth.context.oauth_metadata.token_endpoint) == TOKEN_ENDPOINT
+
+    def discovery(request):
+        assert request.method == "GET" and request.url.host == "mcp.example.com"
+        if request.url.path.startswith("/.well-known/oauth-protected-resource"):
+            return http.Response(
+                200, json = {"resource": URL, "authorization_servers": [ISSUER]}, request = request
+            )
+        assert request.url.path == "/.well-known/oauth-authorization-server/api/auth"
+        return http.Response(
+            200, json = _metadata().model_dump(mode = "json", exclude_none = True), request = request
+        )
+
+    auth.httpx_client_factory = lambda: http.AsyncClient(transport = http.MockTransport(discovery))
+    gen = auth.async_auth_flow(http.Request("POST", URL))
     try:
         return await gen.asend(None)
     finally:
