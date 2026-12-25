@@ -350,8 +350,18 @@ for check in "$@"; do
       else
         # Match both pip and uv build lines; `==`/` @ ` skips frontend text. Local file:// builds are ignored.
         _esc=$(printf '\033')
+        # The exact released claude-agent-sdk 0.2.178 sdist builds py3-none-any
+        # (PyPI SHA256 b59aca6ba61d43a6d78f0ad03a2230485a26a73d7f5e7b60e9d5e8a70cdba8f2).
+        # Its optional Claude integration finds a separately installed native CLI.
+        # Match only the reviewed uv version line, not other versions or pip's
+        # unversioned build lines. Compiler errors are checked on the full log.
+        _reviewed_sdk='^[[:space:]]*building claude[-_]agent[-_]sdk==0\.2\.178[[:space:]]*$'
+        if sed -E "s/${_esc}\[[0-9;]*[A-Za-z]//g" "$LOG" | grep -iE "$_reviewed_sdk" >/dev/null; then
+          ok "reviewed pure-Python sdist: claude-agent-sdk==0.2.178"
+        fi
         _built="$(sed -E "s/${_esc}\[[0-9;]*[A-Za-z]//g" "$LOG" 2>/dev/null \
                   | grep -viE "building [a-z0-9._-]+ @ file://" \
+                  | grep -viE "$_reviewed_sdk" \
                   | grep -oiE "building wheel for [a-z0-9._-]+|building [a-z0-9._-]+(==| @ )" \
                   | tr 'A-Z' 'a-z' \
                   | sed -E -e 's/^building wheel for //' -e 's/^building //' -e 's/(==| @ )$//' \
