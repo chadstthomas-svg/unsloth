@@ -18,6 +18,7 @@ import types
 import torch
 import torch.distributed as dist
 import transformers
+from torch.distributed.elastic.multiprocessing.errors import record
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 STEPS, GA, PER_RANK, LR = 2, 4, 2, 0.5
@@ -328,6 +329,7 @@ def close(a, b):
     )
 
 
+@record
 def main(out_dir, zoo_dir):
     torch.set_num_threads(1)
     sys.path.insert(
@@ -368,9 +370,18 @@ def main(out_dir, zoo_dir):
         return lambda: setattr(mod, "_fits", real)
 
     def forward_abort(mod, engine, model):
-        real = engine._recorders_beyond_hidden_states
-        engine._recorders_beyond_hidden_states = lambda: True
-        return lambda: setattr(engine, "_recorders_beyond_hidden_states", real)
+        # Abort in the actual decoder forward, before the loss-parts vote, not via
+        # Zoo's removed recorder probe. A standard retry runs outside the window.
+        mlp = model.get_base_model().model.layers[3].mlp
+        real = mlp.forward
+
+        def abort(*args, **kwargs):
+            if getattr(engine._TLS, "window", None) is not None:
+                raise engine.LayerMajorAbort("simulated rank-local decoder forward abort")
+            return real(*args, **kwargs)
+
+        mlp.forward = abort
+        return lambda: mlp.__dict__.pop("forward", None)
 
     def backward_oom(mod, engine, model):
         armed = [True]

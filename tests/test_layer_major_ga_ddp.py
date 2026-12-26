@@ -48,6 +48,38 @@ def _engine_votes(zoo_dir):
     return "agree" in inspect.signature(engine.run_layer_major).parameters
 
 
+def _failure_output(stderr, log_dir):
+    # Workers' stderr is separate so a peer-close and the launcher traceback cannot
+    # displace the first failing rank's traceback. Do not dump worker stdout/reports.
+    chunks = [f"torchrun stderr:\n{stderr[-6000:]}"]
+    for rank in (0, 1):
+        path = next(log_dir.glob(f"*/attempt_0/{rank}/stderr.log"), None)
+        if path is None:
+            continue
+        with path.open("rb") as stream:
+            stream.seek(0, os.SEEK_END)
+            stream.seek(max(0, stream.tell() - 4000))
+            tail = stream.read(4000).decode("utf-8", errors = "replace").strip()
+        if tail:
+            chunks.append(f"rank {rank} stderr (tail):\n{tail}")
+    return "\n".join(chunks)
+
+
+def test_ddp_failure_output_retains_each_rank(tmp_path):
+    attempt = tmp_path / "run" / "attempt_0"
+    for rank, reason in ((0, "peer closed"), (1, "original worker exception")):
+        dest = attempt / str(rank)
+        dest.mkdir(parents = True)
+        (dest / "stderr.log").write_bytes(b"old output " + b"x" * 8000 + reason.encode())
+    output = _failure_output("old launcher " + "x" * 8000 + "launcher error", tmp_path)
+    assert "rank 0 stderr (tail)" in output and "peer closed" in output
+    assert "rank 1 stderr (tail)" in output and "original worker exception" in output
+    assert (
+        "launcher error" in output and "old launcher" not in output and "old output" not in output
+    )
+    assert len(output) < 14100
+
+
 @pytest.fixture(scope = "module")
 def reports(tmp_path_factory):
     if sys.platform == "win32":
@@ -61,6 +93,7 @@ def reports(tmp_path_factory):
 
     tmp = tmp_path_factory.mktemp("lmga_ddp")
     worker = Path(__file__).with_name("_layer_major_ddp_worker.py")
+    log_dir = tmp / "torchrun"
     env = dict(os.environ, CUDA_VISIBLE_DEVICES = "", TMPDIR = str(tmp), OMP_NUM_THREADS = "1")
     env.pop("UNSLOTH_OFFLOAD_LAYER_MAJOR", None)
     # Earlier tests' Trainers export ACCELERATE_MIXED_PRECISION; the ranks and the fp32 reference must match.
@@ -77,6 +110,10 @@ def reports(tmp_path_factory):
             "2",
             "--master_port",
             str(free_port()),
+            "--log-dir",
+            str(log_dir),
+            "--redirects",
+            "2",
             str(worker),
             str(tmp),
             zoo,
@@ -86,10 +123,11 @@ def reports(tmp_path_factory):
         text = True,
         timeout = 900,
     )
-    out = proc.stdout + proc.stderr
-    assert proc.returncode == 0, out[-6000:]
-    found = {int(r): json.loads(js) for r, js in re.findall(r"RANK_REPORT (\d) (\{.*\})", out)}
-    assert sorted(found) == [0, 1], out[-6000:]
+    assert proc.returncode == 0, _failure_output(proc.stderr, log_dir)
+    found = {
+        int(r): json.loads(js) for r, js in re.findall(r"RANK_REPORT (\d) (\{.*\})", proc.stdout)
+    }
+    assert sorted(found) == [0, 1], _failure_output(proc.stderr, log_dir)
     return found
 
 
