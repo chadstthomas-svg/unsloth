@@ -309,9 +309,7 @@ def pull_text_gguf(cache: Path, row: dict[str, Any], progress: Callable[[int], N
     receipt = _pin_receipt_path(directory, quant)
     tmp = directory / f".{uuid.uuid4().hex}.pin"
     try:
-        tmp.write_text(
-            json.dumps(_pin_receipt(directory / filename, revision)), encoding = "utf-8"
-        )
+        tmp.write_text(json.dumps(_pin_receipt(directory / filename, revision)), encoding = "utf-8")
         os.replace(tmp, receipt)
     finally:
         tmp.unlink(missing_ok = True)

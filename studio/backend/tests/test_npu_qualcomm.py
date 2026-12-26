@@ -768,7 +768,9 @@ def test_export_ids_survive_sibling_removal_and_preserve_the_original_slot(tmp_p
 
 
 @pytest.mark.parametrize("wrong_filename", [True, False])
-def test_a_cached_preset_needs_verified_file_provenance(host, tmp_path, monkeypatch, wrong_filename):
+def test_a_cached_preset_needs_verified_file_provenance(
+    host, tmp_path, monkeypatch, wrong_filename
+):
     import huggingface_hub
 
     client, serving, logged = host
@@ -783,7 +785,9 @@ def test_a_cached_preset_needs_verified_file_provenance(host, tmp_path, monkeypa
         "size_gb": 0.01,
     }
     monkeypatch.setattr(gh.GenieX, "curated_presets", lambda _: [preset])
-    monkeypatch.setenv("FAKE_GENIEX_MODELS", json.dumps([{"name": repo, "precisions": [precision]}]))
+    monkeypatch.setenv(
+        "FAKE_GENIEX_MODELS", json.dumps([{"name": repo, "precisions": [precision]}])
+    )
     monkeypatch.setattr(gx, "_single_pass_index", lambda *args: True)
     cache = tmp_path / "geniex"
     directory = cache / "models" / repo
