@@ -717,7 +717,9 @@ def _translate_flm_args(flm_args: Optional[str]) -> list[str]:
     return out
 
 
-_UNVERIFIED_PRESET = "The pinned GGUF is not verified in GenieX's cache. Pull it again before loading."
+_UNVERIFIED_PRESET = (
+    "The pinned GGUF is not verified in GenieX's cache. Pull it again before loading."
+)
 
 
 def make_handler(geniex: GenieX, serving: Serving, api_key: str):
